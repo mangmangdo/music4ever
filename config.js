@@ -4,6 +4,6 @@
 window.APP_CONFIG = {
   SUPABASE_URL: "https://bdncqmntrxrhvjbtdvfr.supabase.co",
   SUPABASE_KEY: "sb_publishable_q_L-xAHJT8TDTOYwoEXHQA_C4rzIaTs",
-  SITE_NAME: "클래식 동물원",
+  SITE_NAME: "동물원 클래식",
   CONTACT: "운영 문의: 010-0000-0000"
 };

@@ -1,4 +1,4 @@
-/* 클래식 동물원 — GitHub Pages + Supabase
+/* 동물원 클래식 — GitHub Pages + Supabase
    모든 데이터 처리는 Supabase의 api_* 함수가 담당합니다(sql/06_web_api.sql). */
 (() => {
 "use strict";
@@ -628,7 +628,7 @@ async function vPricing() {
 /* ---------------- 시작 ---------------- */
 async function loadMe() { if (!session) { me = { logged_in: false, is_admin: false, is_teacher: false }; return; } try { me = await rpc("api_me"); } catch { me = { logged_in: !!session, is_admin: false, is_teacher: false }; } }
 (async function start() {
-  $("#siteName").textContent = CFG.SITE_NAME || "클래식 동물원";
+  $("#siteName").textContent = CFG.SITE_NAME || "동물원 클래식";
   document.title = CFG.SITE_NAME || document.title;
   $("#foot").textContent = CFG.CONTACT || "";
   captureRedirect();
