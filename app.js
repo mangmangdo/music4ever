@@ -1,4 +1,4 @@
-/* 모닝 클래식 레슨 — GitHub Pages + Supabase
+/* 클래식 동물원 — GitHub Pages + Supabase
    모든 데이터 처리는 Supabase의 api_* 함수가 담당합니다(sql/06_web_api.sql). */
 (() => {
 "use strict";
@@ -26,6 +26,7 @@ const MSG = {
   NAME_REQUIRED: "이름을 입력해 주세요.",
   INVALID_STATUS: "바꿀 수 없는 상태입니다.",
   FORBIDDEN: "관리자만 할 수 있습니다.",
+  INVALID_ZOOM_URL: "Zoom 링크는 https://로 시작하는 zoom.us 주소여야 합니다. Zoom 앱의 ‘초대 링크 복사’로 붙여넣어 주세요.",
 };
 
 /* ---------------- 유틸 ---------------- */
@@ -114,7 +115,7 @@ let lastDone = null, myApps = null, adminApps = null, filter = "all", q = "";
 let schedT = "", teachersCache = [];
 const form = Object.assign({ classId: "adult", instrument: "", level: LEVELS[0], payType: "plan", planId: "p4", couponId: "c4", slots: [],
   studentName: "", guardianName: "", phone: "", complex: "", dong: "", note: "", trial: true, consent: false, gConsent: false }, store.get("mcl.draft") || {});
-const tEdit = { id: null, admin: false, name: "", intro: "", instruments: [], open: [], booked: [] };
+const tEdit = { id: null, admin: false, name: "", intro: "", zoom_url: "", instruments: [], open: [], booked: [] };
 const minor = (id) => id === "kid" || id === "teen";
 const cls = (id) => catalog.classes.find((c) => c.id === id) || catalog.classes[0];
 const plan = (id) => catalog.plans.find((p) => p.id === id) || catalog.plans[0];
@@ -322,19 +323,42 @@ function vDone() {
   <h2>${esc(a.studentName)} 님, ${esc(a.teacher_name)} 강사로 배정되었습니다</h2>
   <p>${esc(a.instrument)} · ${esc(a.className)} · ${a.slots.map(slotLabel).join(", ")} ${a.weekly ? "매주" : "격주"}</p>
   <p class="num"><b>${esc(a.title)} — ${won(a.amount)}</b></p>
-  <p class="note">${a.status === "trial" ? "첫 레슨은 무료 체험레슨으로 진행됩니다. " : ""}Zoom 링크는 레슨 전날 연락처로 보내드립니다.</p>
+  <p class="note">${a.status === "trial" ? "첫 레슨은 무료 체험레슨으로 진행됩니다. " : ""}레슨 시작 10분 전부터 ‘내 레슨’에서 「레슨 입장」 버튼으로 Zoom에 들어갈 수 있습니다.</p>
   <div style="display:flex;gap:10px;flex-wrap:wrap"><a class="btn p" href="#my">내 레슨 보기</a><button class="btn g" id="again" type="button">다른 수강생 신청</button></div></section>`;
   $("#again").onclick = () => { lastDone = null; render(); };
 }
 
 /* ---------------- 내 레슨 ---------------- */
-async function vMy() {
-  if (!session) return needLogin("my", "내 레슨을 보려면 로그인이 필요합니다");
-  $("#app").innerHTML = `<section class="hero"><small>진행 상황</small><h1>내 레슨</h1><p>체험레슨 → 수강 시작 순서로 진행됩니다. 취소하면 예약한 시간이 바로 다른 수강생에게 열립니다.</p></section><div id="myList"><p class="note">불러오는 중…</p></div>`;
-  try { myApps = await rpc("api_my_applications"); } catch (e) { $("#myList").innerHTML = `<div class="banner bad">${esc(msgOf(e))}</div>`; return; }
-  if (cur() !== "my") return;
+/* 다음 레슨 시각 계산 (요일·시간 코드 → 이번 주/다음 주 실제 시각, 브라우저 현지 시간) */
+function nextLesson(codes, minutes) {
+  const now = new Date(), dur = (Number(minutes) || 50) * 60000, pre = 10 * 60000;
+  let best = null;
+  for (const c of codes || []) {
+    const jsDow = (Math.floor(c / 100) + 1) % 7, hr = c % 100;
+    const s = new Date(now); s.setHours(hr, 0, 0, 0); s.setDate(s.getDate() + ((jsDow - now.getDay() + 7) % 7));
+    if (s.getTime() + dur + pre < now.getTime()) s.setDate(s.getDate() + 7);
+    if (!best || s < best) best = s;
+  }
+  if (!best) return null;
+  const t = best.getTime();
+  return { start: best, open: now.getTime() >= t - pre && now.getTime() <= t + dur + pre };
+}
+const fmtNext = (d) => `${d.getMonth() + 1}/${d.getDate()}(${["일", "월", "화", "수", "목", "금", "토"][d.getDay()]}) ${d.getHours()}:00`;
+function enterBox(a) {
+  if (a.status === "canceled") return "";
+  const n = nextLesson(a.slot_codes, a.minutes);
+  if (!n) return "";
+  const when = `다음 레슨 ${fmtNext(n.start)}${a.weekly ? "" : " · 격주 수업은 강사가 안내한 주에 입장"}`;
+  if (!a.zoom_url) return `<p class="note">${esc(when)} · 강사가 Zoom 링크를 등록하면 입장 버튼이 열립니다.</p>`;
+  if (n.open) return `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><a class="btn p" href="${esc(a.zoom_url)}" target="_blank" rel="noopener">레슨 입장 (Zoom)</a><span class="note">${esc(when)} · 지금 입장할 수 있습니다</span></div>`;
+  return `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="btn g" type="button" disabled>레슨 입장</button><span class="note">${esc(when)} · 시작 10분 전부터 열립니다</span></div>`;
+}
+let myTimer = null;
+function drawMy() {
+  if (!$("#myList") || !myApps) return;
   $("#myList").innerHTML = myApps.length ? `<div class="list">${myApps.map((a) => { const st = STATUS[a.status] || STATUS.matched; return `<article class="card"><div class="ch"><h3>${esc(a.student_name)}</h3><span class="pill t-${st.t}">${st.l}</span><span class="m num">${fmtD(a.created_at)} 신청</span></div>
     <dl class="facts">${[["반", `${a.class_name} · ${a.minutes}분`], ["악기", `${a.instrument} · ${a.level}`], ["결제", `${a.pay_name} · ${won(a.amount)}`], ["레슨 시간", `${a.slot_label || "해제됨"} (${a.weekly ? "매주" : "격주"})`], ["담당 강사", a.teacher_name || "미배정"]].map(([k, v]) => `<div><dt>${k}</dt><dd class="num">${esc(v)}</dd></div>`).join("")}</dl>
+    ${enterBox(a)}
     ${a.status !== "canceled" ? `<div><button class="btn x sm" type="button" data-cancel="${esc(a.id)}">신청 취소</button></div>` : ""}</article>`; }).join("")}</div>`
     : `<div class="empty"><b>아직 신청 내역이 없습니다</b><span>레슨 시간을 고르고 신청하면 이곳에서 배정 강사와 진행 상황을 볼 수 있습니다.</span><a class="btn p" href="#apply">수강 신청하기</a></div>`;
   document.querySelectorAll("[data-cancel]").forEach((b) => (b.onclick = async () => {
@@ -343,9 +367,17 @@ async function vMy() {
     try { await rpc("api_cancel_my_application", { p_app: b.dataset.cancel }); toast("신청을 취소하고 시간을 반환했습니다"); vMy(); } catch (e) { b.disabled = false; toast(msgOf(e)); }
   }));
 }
-
+async function vMy() {
+  if (!session) return needLogin("my", "내 레슨을 보려면 로그인이 필요합니다");
+  $("#app").innerHTML = `<section class="hero"><small>진행 상황</small><h1>내 레슨</h1><p>레슨 시작 10분 전부터 「레슨 입장」 버튼이 열립니다. 취소하면 예약한 시간이 바로 다른 수강생에게 열립니다.</p></section><div id="myList"><p class="note">불러오는 중…</p></div>`;
+  try { myApps = await rpc("api_my_applications"); } catch (e) { $("#myList").innerHTML = `<div class="banner bad">${esc(msgOf(e))}</div>`; return; }
+  if (cur() !== "my") return;
+  drawMy();
+  clearInterval(myTimer);
+  myTimer = setInterval(() => { if (cur() === "my") drawMy(); else clearInterval(myTimer); }, 60000);
+}
 /* ---------------- 강사 시간표 ---------------- */
-function loadTEdit(d, admin) { Object.assign(tEdit, { id: d ? d.id : null, admin, name: d?.name || "", intro: d?.intro || "", instruments: [...(d?.instruments || [])], open: [...(d?.open || [])], booked: [...(d?.booked || [])] }); }
+function loadTEdit(d, admin) { Object.assign(tEdit, { id: d ? d.id : null, admin, name: d?.name || "", intro: d?.intro || "", zoom_url: d?.zoom_url || "", instruments: [...(d?.instruments || [])], open: [...(d?.open || [])], booked: [...(d?.booked || [])] }); }
 const bookedWeeks = (k) => tEdit.booked.filter((b) => b.code === k).map((b) => b.week);
 async function vTeacher() {
   if (!session) return needLogin("teacher", "강사 시간표를 등록하려면 로그인이 필요합니다");
@@ -364,6 +396,7 @@ function editorHTML() {
    <label class="field" id="x-tname"><span>이름</span><input type="text" id="tname" value="${esc(tEdit.name)}" placeholder="강사 이름"><span class="err" id="e-tname"></span></label>
    <div class="field" id="x-tinst"><span>가르치는 악기</span><div class="chips">${inst.map((i) => `<label class="chip"><input type="checkbox" name="ti" value="${esc(i)}" ${tEdit.instruments.includes(i) ? "checked" : ""}>${esc(i)}</label>`).join("")}</div><span class="err" id="e-tinst"></span></div>
    <label class="field"><span>소개 (학력·경력)</span><input type="text" id="tintro" value="${esc(tEdit.intro)}" placeholder="예: ○○음대 피아노과 졸업, 레슨 5년"></label>
+   <label class="field" id="x-tzoom"><span>내 Zoom 레슨 링크</span><input type="url" id="tzoom" inputmode="url" value="${esc(tEdit.zoom_url)}" placeholder="https://us06web.zoom.us/j/1234567890?pwd=…"><span class="note">Zoom 앱 → 회의 → 개인 회의 ID(PMI) → ‘초대 링크 복사’. 수강생의 「레슨 입장」 버튼에 이 링크가 연결됩니다.</span><span class="err" id="e-tzoom"></span></label>
    <p class="note">주간 가능 시간 <b class="num" id="tcount">${tEdit.open.length}</b>칸 · 예약된 칸은 닫을 수 없습니다.</p>
    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn p" type="button" id="tsave">시간표 저장</button><button class="btn g sm" type="button" id="tclear">비예약 칸 모두 지우기</button></div>
   </div><div><div id="tg"></div>
@@ -387,16 +420,19 @@ function bindEditor(save, after) {
   paintGrid();
   $("#tname").oninput = (e) => { tEdit.name = e.target.value; setE("tname", ""); };
   $("#tintro").oninput = (e) => (tEdit.intro = e.target.value);
+  $("#tzoom").oninput = (e) => { tEdit.zoom_url = e.target.value; setE("tzoom", ""); };
   document.querySelectorAll("input[name=ti]").forEach((i) => (i.onchange = () => { tEdit.instruments = [...document.querySelectorAll("input[name=ti]:checked")].map((x) => x.value); setE("tinst", ""); }));
   $("#tclear").onclick = () => { tEdit.open = tEdit.open.filter((k) => bookedWeeks(k).length); paintGrid(); $("#tcount").textContent = tEdit.open.length; };
   $("#tsave").onclick = async () => {
     let bad = 0;
     if (!tEdit.name.trim()) { setE("tname", "이름을 입력해 주세요."); bad = 1; }
     if (!tEdit.instruments.length) { setE("tinst", "악기를 하나 이상 골라 주세요."); bad = 1; }
+    const z = tEdit.zoom_url.trim();
+    if (z && !/^https:\/\/([a-z0-9-]+\.)*zoom\.(us|com)\/\S+$/i.test(z)) { setE("tzoom", MSG.INVALID_ZOOM_URL); bad = 1; }
     if (bad) return;
     const b = $("#tsave"); b.disabled = true;
     try {
-      const r = await save({ name: tEdit.name.trim(), intro: tEdit.intro.trim(), instruments: tEdit.instruments, slots: tEdit.open });
+      const r = await save({ name: tEdit.name.trim(), intro: tEdit.intro.trim(), zoom_url: z, instruments: tEdit.instruments, slots: tEdit.open });
       const kept = (r && r.kept_booked_slots) || [];
       toast(kept.length ? `저장했습니다. 예약된 ${kept.map(slotLabel).join(", ")}은 유지됩니다.` : "시간표를 저장했습니다");
       after(r);
@@ -592,7 +628,7 @@ async function vPricing() {
 /* ---------------- 시작 ---------------- */
 async function loadMe() { if (!session) { me = { logged_in: false, is_admin: false, is_teacher: false }; return; } try { me = await rpc("api_me"); } catch { me = { logged_in: !!session, is_admin: false, is_teacher: false }; } }
 (async function start() {
-  $("#siteName").textContent = CFG.SITE_NAME || "모닝 클래식 레슨";
+  $("#siteName").textContent = CFG.SITE_NAME || "클래식 동물원";
   document.title = CFG.SITE_NAME || document.title;
   $("#foot").textContent = CFG.CONTACT || "";
   captureRedirect();
